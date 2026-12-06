@@ -9,7 +9,7 @@ export default function Sidebar({ user, users, selected, onSelect, search, setSe
       <header className="side-header">
         <div className="brand">
           <MessageCircle />
-          <span>WhatsApp</span>
+          <span>VibeChat</span>
         </div>
         <button className="icon-btn" title="Log out" onClick={logout}>
           <LogOut size={19} />
