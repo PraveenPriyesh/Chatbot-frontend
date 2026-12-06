@@ -34,7 +34,7 @@ export default function Register() {
       <form className="auth-card" onSubmit={submit}>
         <div className="brand">
           <MessageCircle />
-          <span>WhatsApp</span>
+          <span>VibeChat</span>
         </div>
 
         <h1>Create account</h1>

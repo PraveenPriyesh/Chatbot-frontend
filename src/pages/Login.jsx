@@ -33,7 +33,7 @@ export default function Login() {
       <form className="auth-card" onSubmit={submit}>
         <div className="brand">
           <MessageCircle />
-          <span>WhatsApp</span>
+          <span>VibeChat</span>
         </div>
 
         <h1>Welcome back</h1>
