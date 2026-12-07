@@ -42,7 +42,7 @@ export default function Login() {
         {error && <div className="error">{error}</div>}
 
         <label>
-          Email
+          Username
           <input
             type="email"
             value={email}
