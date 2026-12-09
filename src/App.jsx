@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { io } from "socket.io-client";
@@ -71,6 +72,28 @@ function Messenger() {
     );
 
     setSocket(connection);
+
+    // Socket connection diagnostics
+    connection.on("connect", () => {
+      console.log(
+        "VibeChat socket connected:",
+        connection.id
+      );
+    });
+
+    connection.on("connect_error", error => {
+      console.error(
+        "VibeChat socket error:",
+        error.message
+      );
+    });
+
+    connection.on("disconnect", reason => {
+      console.log(
+        "VibeChat socket disconnected:",
+        reason
+      );
+    });
 
     connection.on("presence:update", setOnline);
 
@@ -195,7 +218,6 @@ function Messenger() {
   async function startCall(person) {
     if (!socket || callRef.current || !person?._id) return;
 
-    // Check whether the selected user is online
     if (!online.includes(person._id)) {
       window.alert(
         `${person.name} is offline. You cannot call them right now.`
@@ -215,7 +237,6 @@ function Messenger() {
     setCall(newCall);
 
     try {
-      // Request microphone permission
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: false
@@ -224,23 +245,25 @@ function Messenger() {
       localStreamRef.current = stream;
       setLocalStream(stream);
 
-      // Create WebRTC connection
       const peer = createPeerConnection();
 
       stream.getTracks().forEach(track => {
         peer.addTrack(track, stream);
       });
 
-      // Create and set offer
       const offer = await peer.createOffer();
 
       await peer.setLocalDescription(offer);
 
-      // Send call invitation to the selected user
       socket.emit("call:invite", {
         to: person._id,
         offer: peer.localDescription.toJSON()
       });
+
+      console.log(
+        "Call invitation sent to:",
+        person._id
+      );
 
     } catch (error) {
       console.error("Could not start call:", error);
@@ -360,7 +383,11 @@ function Messenger() {
     if (!socket) return;
 
     function incomingCall(data) {
+      console.log("INCOMING CALL RECEIVED:", data);
+
       if (callRef.current || pcRef.current) {
+        console.log("Already in another call. Rejecting.");
+
         socket.emit("call:reject", {
           callId: data.callId
         });
@@ -382,6 +409,11 @@ function Messenger() {
 
       callRef.current = incoming;
       setCall(incoming);
+
+      console.log(
+        "Incoming call popup state updated:",
+        incoming
+      );
     }
 
     function callRinging(data) {
