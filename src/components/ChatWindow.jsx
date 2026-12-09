@@ -1,19 +1,22 @@
 
 import React, { useEffect, useRef, useState } from "react";
-import {
-  Image,
-  Send,
-  Phone
-} from "lucide-react";
+import { Image, Send, Phone } from "lucide-react";
 
 import api from "../api";
 import Message from "./Message";
+
+function getId(value) {
+  if (!value) return "";
+  return String(
+    typeof value === "object" ? value._id || value.id || "" : value
+  );
+}
 
 export default function ChatWindow({
   user,
   selected,
   socket,
-  online,
+  online = [],
   typing,
   onCall,
   callActive
@@ -22,77 +25,122 @@ export default function ChatWindow({
   const [conversationId, setConversationId] = useState(null);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
 
   const bottom = useRef(null);
   const fileRef = useRef(null);
   const typingTimer = useRef(null);
+  const selectedId = getId(selected?._id);
+  const currentUserId = getId(user?._id);
 
+  // Load conversation whenever the selected user changes
   useEffect(() => {
     let live = true;
 
     setMessages([]);
     setConversationId(null);
+    setText("");
     setError("");
 
-    if (!selected) return;
+    if (!selectedId) return;
 
-    api.get(`/messages/conversations/${selected._id}`)
+    setLoading(true);
+
+    api.get(`/messages/conversations/${selectedId}`)
       .then(({ data }) => {
+        if (!live) return;
+
+        setConversationId(getId(data.conversationId));
+        setMessages(Array.isArray(data.messages) ? data.messages : []);
+      })
+      .catch(error => {
+        console.error("Conversation loading failed:", error);
+
         if (live) {
-          setConversationId(data.conversationId);
-          setMessages(data.messages);
+          setError("Could not load conversation. Please try again.");
         }
       })
-      .catch(() => {
-        if (live) setError("Could not load conversation.");
+      .finally(() => {
+        if (live) setLoading(false);
       });
 
     return () => {
       live = false;
     };
-  }, [selected?._id]);
+  }, [selectedId]);
 
+  // Scroll to the latest message
   useEffect(() => {
-    bottom.current?.scrollIntoView({
-      behavior: "smooth"
-    });
+    const element = bottom.current;
+
+    if (element) {
+      element.scrollIntoView({
+        behavior: "auto",
+        block: "end"
+      });
+    }
   }, [messages, typing]);
 
+  // Receive real-time messages
   useEffect(() => {
-    if (!socket || !selected) return;
+    if (!socket || !selectedId || !conversationId) return;
 
-    const receive = message => {
+    function receive(message) {
+      const messageConversationId = getId(message.conversation);
+
+      if (messageConversationId !== conversationId) return;
+
+      setMessages(previous => {
+        const alreadyExists = previous.some(
+          item => getId(item._id) === getId(message._id)
+        );
+
+        if (alreadyExists) return previous;
+
+        return [...previous, message];
+      });
+
+      // Mark messages from the other user as read
+      const senderId = getId(message.sender);
+
       if (
-        message.conversation === conversationId ||
-        message.conversation?._id === conversationId
+        senderId &&
+        senderId !== currentUserId &&
+        message._id
       ) {
-        setMessages(previous =>
-          previous.some(item => item._id === message._id)
-            ? previous
-            : [...previous, message]
-        );
-
-        api.patch(`/messages/${message._id}/read`).catch(() => {});
+        api.patch(`/messages/${message._id}/read`)
+          .catch(error => {
+            console.warn("Could not mark message as read:", error);
+          });
       }
-    };
+    }
 
-    const read = ({ conversationId: cid, readerId }) => {
-      if (cid === conversationId) {
-        setMessages(previous =>
-          previous.map(message =>
-            message.sender?._id === user._id
-              ? message
-              : {
-                  ...message,
-                  readBy: [
-                    ...(message.readBy || []),
-                    readerId
-                  ]
-                }
-          )
-        );
-      }
-    };
+    function read(data) {
+      if (getId(data.conversationId) !== conversationId) return;
+
+      setMessages(previous =>
+        previous.map(message => {
+          if (getId(message.sender) !== currentUserId) {
+            return message;
+          }
+
+          const existingReaders = (message.readBy || []).map(getId);
+
+          if (existingReaders.includes(getId(data.readerId))) {
+            return message;
+          }
+
+          return {
+            ...message,
+            readBy: [
+              ...(message.readBy || []),
+              data.readerId
+            ]
+          };
+        })
+      );
+    }
 
     socket.on("message:new", receive);
     socket.on("message:read", read);
@@ -101,90 +149,140 @@ export default function ChatWindow({
       socket.off("message:new", receive);
       socket.off("message:read", read);
     };
-  }, [socket, selected?._id, conversationId, user._id]);
+  }, [socket, selectedId, conversationId, currentUserId]);
 
+  // Send text or image message
   async function send(imageUrl = "") {
-    if (!conversationId || (!text.trim() && !imageUrl)) return;
+    if (
+      !conversationId ||
+      (!text.trim() && !imageUrl) ||
+      sending
+    ) {
+      return;
+    }
+
+    const messageText = text.trim();
 
     const body = {
       conversationId,
-      text: text.trim(),
+      text: messageText,
       imageUrl
     };
 
     setText("");
+    setError("");
+    setSending(true);
+
+    if (typingTimer.current) {
+      clearTimeout(typingTimer.current);
+    }
 
     socket?.emit("typing:stop", {
-      to: selected._id
+      to: selectedId
     });
 
     try {
       const { data } = await api.post("/messages", body);
 
-      setMessages(previous =>
-        previous.some(item => item._id === data._id)
-          ? previous
-          : [...previous, data]
-      );
-    } catch {
-      setError("Message could not be sent.");
-      setText(body.text);
+      setMessages(previous => {
+        const exists = previous.some(
+          item => getId(item._id) === getId(data._id)
+        );
+
+        return exists ? previous : [...previous, data];
+      });
+    } catch (error) {
+      console.error("Message sending failed:", error);
+
+      setError("Message could not be sent. Please try again.");
+
+      if (messageText) {
+        setText(messageText);
+      }
+    } finally {
+      setSending(false);
     }
   }
 
+  // Handle typing indicator
   function changeText(value) {
     setText(value);
 
-    if (!selected) return;
+    if (!selectedId || !socket?.connected) return;
 
-    socket?.emit("typing:start", {
-      to: selected._id
+    socket.emit("typing:start", {
+      to: selectedId
     });
 
-    clearTimeout(typingTimer.current);
+    if (typingTimer.current) {
+      clearTimeout(typingTimer.current);
+    }
 
     typingTimer.current = setTimeout(() => {
-      socket?.emit("typing:stop", {
-        to: selected._id
+      socket.emit("typing:stop", {
+        to: selectedId
       });
     }, 900);
   }
 
+  // Stop typing timer when component unmounts
+  useEffect(() => {
+    return () => {
+      if (typingTimer.current) {
+        clearTimeout(typingTimer.current);
+      }
+    };
+  }, []);
+
+  // Attach an image
   function attach(event) {
     const file = event.target.files?.[0];
 
     if (!file) return;
 
     if (!file.type.startsWith("image/")) {
-      setError("Choose an image file.");
+      setError("Please choose a valid image.");
+      event.target.value = "";
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
       setError("Image must be under 5 MB.");
+      event.target.value = "";
       return;
     }
 
     const reader = new FileReader();
 
-    reader.onload = () => send(reader.result);
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        send(reader.result);
+      }
+    };
+
+    reader.onerror = () => {
+      setError("Could not read this image. Please try again.");
+    };
 
     reader.readAsDataURL(file);
     event.target.value = "";
   }
 
+  // Start voice call
   function handleCall() {
+    if (!selectedId) return;
+
     if (callActive) {
       window.alert("You are already in a call.");
       return;
     }
 
     if (!socket?.connected) {
-      window.alert("Connecting to VibeChat. Please try again.");
+      window.alert("VibeChat is reconnecting. Please try again.");
       return;
     }
 
-    if (!online.includes(selected._id)) {
+    if (!online.map(String).includes(selectedId)) {
       window.alert(
         `${selected.name} is offline. You cannot call them right now.`
       );
@@ -214,13 +312,24 @@ export default function ChatWindow({
     );
   }
 
-  const isOnline = online.includes(selected._id);
+  const isOnline = online.map(String).includes(selectedId);
 
   return (
-    <section className="chat-window">
+    <section
+      className="chat-window"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        minWidth: 0,
+        minHeight: 0,
+        width: "100%",
+        height: "100%",
+        overflow: "hidden"
+      }}
+    >
       <header className="chat-header">
         <div className="avatar">
-          {selected.name.charAt(0).toUpperCase()}
+          {selected.name?.charAt(0)?.toUpperCase() || "V"}
           <i className={isOnline ? "online" : ""} />
         </div>
 
@@ -236,58 +345,76 @@ export default function ChatWindow({
         </div>
 
         <button
-  type="button"
-  onClick={handleCall}
-  title="Start voice call"
-  aria-label={`Call ${selected.name}`}
-  style={{
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "8px",
-    width: "100px",
-    minWidth: "100px",
-    height: "42px",
-    marginLeft: "auto",
-    padding: "0 12px",
-    border: "none",
-    borderRadius: "22px",
-    backgroundColor: "#128c58",
-    color: "#ffffff",
-    fontSize: "14px",
-    fontWeight: "600",
-    cursor: "pointer",
-    visibility: "visible",
-    opacity: 1,
-    flexShrink: 0
-  }}
->
-  <Phone size={19} />
-  <span>Call</span>
-</button>
+          type="button"
+          onClick={handleCall}
+          title="Start voice call"
+          aria-label={`Call ${selected.name}`}
+          disabled={!socket?.connected || !isOnline || !!callActive}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: "42px",
+            minWidth: "42px",
+            height: "42px",
+            marginLeft: "auto",
+            padding: 0,
+            border: "none",
+            borderRadius: "50%",
+            backgroundColor: "#128c58",
+            color: "#ffffff",
+            cursor: "pointer",
+            flexShrink: 0,
+            opacity: socket?.connected && isOnline && !callActive ? 1 : 0.5
+          }}
+        >
+          <Phone size={20} />
+        </button>
       </header>
 
       <div className="messages-area">
+        {loading && (
+          <div className="typing-note">
+            Loading messages...
+          </div>
+        )}
+
+        {!loading && messages.length === 0 && (
+          <div className="typing-note">
+            No messages yet. Start a conversation!
+          </div>
+        )}
+
         {messages.map(message => (
           <Message
             key={message._id}
             message={message}
             own={
-              message.sender?._id === user._id ||
-              message.sender === user._id
+              getId(message.sender) === currentUserId
             }
           />
         ))}
 
         {typing && (
-          <div className="typing-note">typing...</div>
+          <div className="typing-note">
+            typing...
+          </div>
         )}
 
         <div ref={bottom} />
       </div>
 
       {error && (
-        <div className="inline-error">{error}</div>
+        <div className="inline-error">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError("")}
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
       )}
 
       <form
@@ -302,6 +429,7 @@ export default function ChatWindow({
           className="icon-btn"
           onClick={() => fileRef.current?.click()}
           title="Attach image"
+          aria-label="Attach image"
         >
           <Image />
         </button>
@@ -315,15 +443,19 @@ export default function ChatWindow({
         />
 
         <input
+          type="text"
           value={text}
           onChange={event => changeText(event.target.value)}
           placeholder="Type a message"
+          autoComplete="off"
+          enterKeyHint="send"
         />
 
         <button
           type="submit"
           className="send-btn"
-          disabled={!text.trim()}
+          disabled={!text.trim() || sending || !conversationId}
+          aria-label="Send message"
         >
           <Send size={19} />
         </button>
